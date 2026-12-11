@@ -71,7 +71,7 @@ As the developer of **Notez**, a local-first Markdown notes app in the style of 
 ## Technical Notes & Interfaces
 - **Agents:** consult the skills installed by story 001 (`.claude/skills/tauri-v2`, `vite-v8`, `vitest-v4`, `typescript-v6`, `react-best-practices`) for v2 APIs and config.
 - **Versions** (latest at the time of writing): Tauri 2.x (`@tauri-apps/cli` 2.13, `@tauri-apps/api` ^2, `tauri` crate 2), React 19, Vite 8 with `@vitejs/plugin-react`, Vitest 5 + jsdom + `@testing-library/react` + `@testing-library/jest-dom`, TypeScript ^6 (not 7, to match the `typescript-v6` skill and the current toolchain support). Package manager: **pnpm**. Local toolchain: node 26, pnpm 12, cargo 1.97.
-- **Suggested start:** run `pnpm create tauri-app` with the `react-ts` template and pnpm in a temp dir, copy the result into the repo root, then change it to meet the criteria above. Do not overwrite `.claude/`, `.agents/`, `backlog/`, `tests/`, `scripts/` or `skills-lock.json`.
+- **Suggested start:** run `pnpm create tauri-app` with the `react-ts` template and pnpm in a temp dir, copy the result into the repo root, then change it to meet the criteria above. Do not overwrite `.claude/`, `.agents/`, `backlog/`, `tests/`, `scripts/`, `skills-lock.json`, `AGENTS.md` or `CLAUDE.md`. Follow the layout and conventions in `AGENTS.md`.
 - **Vitest config** lives in the `test` block of `vite.config.ts` (`environment: "jsdom"`, `setupFiles: ["src/test/setup.ts"]`, `include: ["src/**/*.test.{ts,tsx}"]`). Do **not** use the root `tests/` dir, which belongs to Python (story 001).
 - **Rust layout seams for future stories:**
   - `src-tauri/src/lib.rs` holds `pub fn run()` and the builder, and is the single place commands are registered.
