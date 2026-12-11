@@ -52,6 +52,56 @@ body,
   color: #8c959f;
 }
 
+.sidebar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.vault-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.open-vault {
+  margin-left: auto;
+}
+
+.error {
+  color: #cf222e;
+}
+
+.note-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100%;
+}
+
+.note-editor-container {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.note-editor-container[hidden] {
+  display: none;
+}
+
+.note-toolbar {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.note-toolbar button[aria-pressed="true"] {
+  font-weight: 600;
+}
+
 @media (prefers-color-scheme: dark) {
   :root {
     color: #e6edf3;
