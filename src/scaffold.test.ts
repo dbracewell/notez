@@ -47,8 +47,15 @@ describe("package.json", () => {
     expect(deps["@testing-library/jest-dom"]).toBeDefined();
   });
 
-  it("adds no Tauri plugins yet", () => {
-    expect(Object.keys(deps).filter((d) => d.startsWith("@tauri-apps/plugin-"))).toEqual([]);
+  it("adds only the dialog Tauri plugin (major 2) as a runtime dependency", () => {
+    expect(Object.keys(deps).filter((d) => d.startsWith("@tauri-apps/plugin-"))).toEqual([
+      "@tauri-apps/plugin-dialog",
+    ]);
+    expect(major(pkg.dependencies?.["@tauri-apps/plugin-dialog"])).toBe(2);
+  });
+
+  it("records the dialog plugin in pnpm-lock.yaml", () => {
+    expect(readText("pnpm-lock.yaml")).toContain("@tauri-apps/plugin-dialog");
   });
 
   it("uses pnpm only (pnpm-lock.yaml, no npm/yarn lockfiles)", () => {
@@ -135,7 +142,7 @@ describe("src-tauri/capabilities/default.json", () => {
   });
 
   it("grants only core:default (least privilege)", () => {
-    expect(cap.permissions).toEqual(["core:default"]);
+    expect(cap.permissions).toEqual(["core:default", "dialog:allow-open"]);
   });
 });
 
@@ -167,8 +174,43 @@ describe("Rust crate layout", () => {
     expect(deps).toMatch(/^serde_json\s*=/m);
   });
 
-  it("Cargo.toml adds no Tauri plugins yet", () => {
-    expect(readText("src-tauri/Cargo.toml")).not.toMatch(/tauri-plugin-/);
+  it("Cargo.toml adds only tauri-plugin-dialog 2", () => {
+    const cargo = readText("src-tauri/Cargo.toml");
+    expect(cargo.match(/^tauri-plugin-[\w-]+/gm)).toEqual(["tauri-plugin-dialog"]);
+    expect(cargoSection("dependencies")).toMatch(
+      /^tauri-plugin-dialog\s*=\s*(?:"2[^"]*"|\{[^}]*version\s*=\s*"2[^"]*")/m,
+    );
+  });
+
+  it("Cargo.lock records tauri-plugin-dialog", () => {
+    expect(readText("src-tauri/Cargo.lock")).toMatch(/^name = "tauri-plugin-dialog"$/m);
+  });
+
+  it("lib.rs registers the vault commands, VaultState and the dialog plugin", () => {
+    const lib = readText("src-tauri/src/lib.rs");
+    const handler = lib.match(/generate_handler!\[([^\]]*)\]/)?.[1] ?? "";
+    for (const cmd of ["get_app_info", "open_vault", "list_tree", "read_note", "write_note"]) {
+      expect(handler).toMatch(new RegExp(`\\b${cmd}\\b`));
+    }
+    expect(lib).toMatch(/\.manage\(\s*(?:[\w:]+::)?VaultState::default\(\)\s*\)/);
+    expect(lib).toMatch(/\.plugin\(\s*tauri_plugin_dialog::init\(\)\s*\)/);
+  });
+
+  it("commands/mod.rs declares the vault command module", () => {
+    expect(readText("src-tauri/src/commands/mod.rs")).toMatch(/pub mod vault;/);
+  });
+
+  it("commands/vault.rs defines VaultState, VaultInfo and the four commands", () => {
+    const src = readText("src-tauri/src/commands/vault.rs");
+    expect(src).toMatch(
+      /#\[derive\([^)]*Default[^)]*\)\]\s*pub struct VaultState\(pub (?:std::sync::)?Mutex<Option<(?:std::path::)?PathBuf>>\);/,
+    );
+    expect(src).toMatch(/#\[derive\([^)]*Serialize[^)]*\)\]\s*pub struct VaultInfo/);
+    expect(src).toMatch(/#\[tauri::command\]\s*pub fn open_vault\(/);
+    expect(src).toMatch(/#\[tauri::command\]\s*pub fn list_tree\(/);
+    expect(src).toMatch(/#\[tauri::command\]\s*pub fn read_note\(/);
+    expect(src).toMatch(/#\[tauri::command\]\s*pub fn write_note\(/);
+    expect(src).toMatch(/lock\(\)\s*\.unwrap_or_else\(\|e\|\s*e\.into_inner\(\)\)/);
   });
 
   it("main.rs only delegates to notez_lib::run()", () => {
@@ -204,5 +246,12 @@ describe("frontend conventions", () => {
     const ipc = readText("src/lib/ipc.ts");
     expect(ipc).toMatch(/from\s+["']@tauri-apps\/api\/core["']/);
     expect(ipc).toMatch(/invoke(<[^>]*>)?\(\s*["']get_app_info["']\s*\)/);
+  });
+
+  it("src/lib/ipc.ts uses the dialog plugin and imports vault types instead of redefining them", () => {
+    const ipc = readText("src/lib/ipc.ts");
+    expect(ipc).toMatch(/from\s+["']@tauri-apps\/plugin-dialog["']/);
+    expect(ipc).toMatch(/from\s+["']\.\/vault-types["']/);
+    expect(ipc).not.toMatch(/\b(?:type|interface)\s+(?:VaultInfo|TreeNode|VaultError)\b/);
   });
 });

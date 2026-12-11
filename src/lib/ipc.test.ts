@@ -1,6 +1,15 @@
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it } from "vitest";
-import { type AppInfo, getAppInfo } from "./ipc";
+import {
+  type AppInfo,
+  getAppInfo,
+  listTree,
+  openVault,
+  pickVaultFolder,
+  readNote,
+  writeNote,
+} from "./ipc";
+import { isVaultError, type TreeNode, type VaultError, type VaultInfo } from "./vault-types";
 
 afterEach(() => {
   clearMocks();
@@ -42,5 +51,190 @@ describe("getAppInfo()", () => {
     });
 
     await expect(getAppInfo()).rejects.toBe("boom");
+  });
+});
+
+// ---- Vault commands and the folder picker (story 006) ----------------------
+
+const NO_VAULT: VaultError = { kind: "NoVaultOpen", message: "No vault is open" };
+
+describe("pickVaultFolder()", () => {
+  it('calls the dialog plugin "open" for a single directory titled "Open vault"', async () => {
+    const calls: Call[] = [];
+    mockIPC((cmd, payload) => {
+      calls.push({ cmd, payload });
+      if (cmd === "plugin:dialog|open") return "/Users/me/Notes";
+      throw new Error(`unexpected command: ${cmd}`);
+    });
+
+    const picked: string | null = await pickVaultFolder();
+
+    expect(picked).toBe("/Users/me/Notes");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.cmd).toBe("plugin:dialog|open");
+    const args = calls[0]?.payload as { options: Record<string, unknown> };
+    expect(args.options.directory).toBe(true);
+    expect(args.options.multiple).toBe(false);
+    expect(args.options.title).toBe("Open vault");
+  });
+
+  it("resolves to null when the user cancels", async () => {
+    mockIPC((cmd) => {
+      if (cmd === "plugin:dialog|open") return null;
+      throw new Error(`unexpected command: ${cmd}`);
+    });
+
+    await expect(pickVaultFolder()).resolves.toBeNull();
+  });
+
+  it("passes rejections through", async () => {
+    mockIPC((cmd) => {
+      if (cmd === "plugin:dialog|open") throw "dialog failed";
+      throw new Error(`unexpected command: ${cmd}`);
+    });
+
+    await expect(pickVaultFolder()).rejects.toBe("dialog failed");
+  });
+});
+
+describe("openVault()", () => {
+  it('invokes "open_vault" with { path } and resolves to the VaultInfo', async () => {
+    const calls: Call[] = [];
+    const info: VaultInfo = { name: "Notes", path: "/Users/me/Notes" };
+    mockIPC((cmd, payload) => {
+      calls.push({ cmd, payload });
+      if (cmd === "open_vault") return info;
+      throw new Error(`unexpected command: ${cmd}`);
+    });
+
+    const result: VaultInfo = await openVault("/Users/me/Notes");
+
+    expect(result).toEqual(info);
+    expect(calls).toEqual([{ cmd: "open_vault", payload: { path: "/Users/me/Notes" } }]);
+  });
+
+  it("forwards the exact path it was given", async () => {
+    const seen: unknown[] = [];
+    mockIPC((cmd, payload) => {
+      if (cmd === "open_vault") {
+        seen.push(payload);
+        return { name: "B", path: "/b" };
+      }
+      throw new Error(`unexpected command: ${cmd}`);
+    });
+
+    await openVault("/tmp/a/../b");
+
+    expect(seen).toEqual([{ path: "/tmp/a/../b" }]);
+  });
+});
+
+describe("listTree()", () => {
+  it('invokes "list_tree" with no args and resolves to the tree', async () => {
+    const calls: Call[] = [];
+    const tree: TreeNode[] = [
+      {
+        kind: "folder",
+        name: "Daily",
+        path: "Daily",
+        children: [{ kind: "note", name: "today.md", path: "Daily/today.md" }],
+      },
+      { kind: "note", name: "a.md", path: "a.md" },
+    ];
+    mockIPC((cmd, payload) => {
+      calls.push({ cmd, payload });
+      if (cmd === "list_tree") return tree;
+      throw new Error(`unexpected command: ${cmd}`);
+    });
+
+    const result: TreeNode[] = await listTree();
+
+    expect(result).toEqual(tree);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.cmd).toBe("list_tree");
+    expect(calls[0]?.payload ?? {}).toEqual({});
+  });
+});
+
+describe("readNote()", () => {
+  it('invokes "read_note" with { path } and resolves to the content', async () => {
+    const calls: Call[] = [];
+    mockIPC((cmd, payload) => {
+      calls.push({ cmd, payload });
+      if (cmd === "read_note") return "# Hello\n";
+      throw new Error(`unexpected command: ${cmd}`);
+    });
+
+    const content: string = await readNote("Daily/today.md");
+
+    expect(content).toBe("# Hello\n");
+    expect(calls).toEqual([{ cmd: "read_note", payload: { path: "Daily/today.md" } }]);
+  });
+
+  it("resolves to an empty string for an empty note", async () => {
+    mockIPC((cmd) => {
+      if (cmd === "read_note") return "";
+      throw new Error(`unexpected command: ${cmd}`);
+    });
+
+    await expect(readNote("empty.md")).resolves.toBe("");
+  });
+});
+
+describe("writeNote()", () => {
+  it('invokes "write_note" with { path, content } and resolves', async () => {
+    const calls: Call[] = [];
+    mockIPC((cmd, payload) => {
+      calls.push({ cmd, payload });
+      if (cmd === "write_note") return null;
+      throw new Error(`unexpected command: ${cmd}`);
+    });
+
+    const pending: Promise<void> = writeNote("a.md", "hi\nthere");
+    await pending;
+
+    expect(calls).toEqual([
+      { cmd: "write_note", payload: { path: "a.md", content: "hi\nthere" } },
+    ]);
+  });
+
+  it("sends empty content as an empty string", async () => {
+    const seen: unknown[] = [];
+    mockIPC((cmd, payload) => {
+      if (cmd === "write_note") {
+        seen.push(payload);
+        return null;
+      }
+      throw new Error(`unexpected command: ${cmd}`);
+    });
+
+    await writeNote("a.md", "");
+
+    expect(seen).toEqual([{ path: "a.md", content: "" }]);
+  });
+});
+
+describe("vault wrappers pass VaultError rejections through", () => {
+  const cases: Array<[string, () => Promise<unknown>]> = [
+    ["openVault", () => openVault("/nope")],
+    ["listTree", () => listTree()],
+    ["readNote", () => readNote("a.md")],
+    ["writeNote", () => writeNote("a.md", "x")],
+  ];
+
+  it.each(cases)("%s rejects with the same VaultError object", async (_name, call) => {
+    mockIPC(() => {
+      throw NO_VAULT;
+    });
+
+    let caught: unknown;
+    try {
+      await call();
+    } catch (e) {
+      caught = e;
+    }
+
+    expect(caught).toEqual(NO_VAULT);
+    expect(isVaultError(caught)).toBe(true);
   });
 });
