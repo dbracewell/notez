@@ -88,9 +88,30 @@ pub fn write_note(root: &Path, rel: &str, content: &str) -> Result<(), VaultErro
     })
 }
 
+/// Creates a new, empty note at `rel`, never overwriting anything already
+/// there. The parent folder must already exist.
+pub fn create_note(root: &Path, rel: &str) -> Result<(), VaultError> {
+    let target = resolve_note(root, rel)?;
+    let exists = || VaultError::AlreadyExists(rel.to_string());
+
+    if target.symlink_metadata().is_ok() {
+        return Err(exists());
+    }
+
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)
+        .map(|_| ())
+        .map_err(|e| match e.kind() {
+            io::ErrorKind::AlreadyExists => exists(),
+            _ => map_io(rel, e),
+        })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{read_note, write_note};
+    use super::{create_note, read_note, write_note};
     use crate::vault::error::VaultError;
     use crate::vault::test_support::TempVault;
     use std::fs;
@@ -454,5 +475,285 @@ mod tests {
             "original"
         );
         assert_eq!(entries(v.path()), vec!["link".to_string(), "s.md".to_string()]);
+    }
+
+    // ---- create_note ----
+
+    fn exists(rel: &str) -> VaultError {
+        VaultError::AlreadyExists(rel.to_string())
+    }
+
+    /// True if any entry under `dir` (recursively) has a name ending in
+    /// `.notez-tmp`.
+    fn has_temp_file(dir: &Path) -> bool {
+        fs::read_dir(dir).unwrap().any(|e| {
+            let e = e.unwrap();
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".notez-tmp") {
+                return true;
+            }
+            let ft = e.file_type().unwrap();
+            ft.is_dir() && has_temp_file(&e.path())
+        })
+    }
+
+    #[test]
+    fn create_makes_an_empty_file_at_top_level() {
+        let v = TempVault::new();
+        assert_eq!(create_note(v.path(), "new.md"), Ok(()));
+        let target = v.path().join("new.md");
+        assert!(target.is_file());
+        assert_eq!(fs::metadata(&target).unwrap().len(), 0, "file must be 0 bytes");
+        assert_eq!(read_note(v.path(), "new.md"), Ok(String::new()));
+        assert_eq!(entries(v.path()), vec!["new.md".to_string()]);
+        assert!(!has_temp_file(v.path()));
+    }
+
+    #[test]
+    fn create_makes_a_note_inside_an_existing_folder() {
+        let v = TempVault::new();
+        v.mkdir("Daily");
+        v.write("Daily/other.md", "keep");
+        assert_eq!(create_note(v.path(), "Daily/n.md"), Ok(()));
+        let target = v.path().join("Daily").join("n.md");
+        assert!(target.is_file());
+        assert_eq!(fs::metadata(&target).unwrap().len(), 0);
+        assert_eq!(read_note(v.path(), "Daily/n.md"), Ok(String::new()));
+        assert_eq!(
+            entries(&v.path().join("Daily")),
+            vec!["n.md".to_string(), "other.md".to_string()]
+        );
+        assert_eq!(read_note(v.path(), "Daily/other.md"), Ok("keep".to_string()));
+        assert!(!has_temp_file(v.path()));
+    }
+
+    #[test]
+    fn create_accepts_uppercase_extension() {
+        let v = TempVault::new();
+        assert_eq!(create_note(v.path(), "UP.MD"), Ok(()));
+        assert!(v.path().join("UP.MD").is_file());
+    }
+
+    #[test]
+    fn create_twice_second_call_is_already_exists() {
+        let v = TempVault::new();
+        assert_eq!(create_note(v.path(), "twice.md"), Ok(()));
+        assert_eq!(create_note(v.path(), "twice.md"), Err(exists("twice.md")));
+        assert_eq!(entries(v.path()), vec!["twice.md".to_string()]);
+        assert!(!has_temp_file(v.path()));
+    }
+
+    #[test]
+    fn create_never_overwrites_an_existing_note() {
+        let v = TempVault::new();
+        let original = "\u{feff}# Precious\r\nDo not lose me.\n\n";
+        v.write("a.md", original);
+        assert_eq!(create_note(v.path(), "a.md"), Err(exists("a.md")));
+        assert_eq!(fs::read(v.path().join("a.md")).unwrap(), original.as_bytes());
+        assert_eq!(entries(v.path()), vec!["a.md".to_string()]);
+        assert!(!has_temp_file(v.path()));
+    }
+
+    #[test]
+    fn create_never_overwrites_an_existing_nested_note() {
+        let v = TempVault::new();
+        v.write("Daily/n.md", "nested body");
+        assert_eq!(create_note(v.path(), "Daily/n.md"), Err(exists("Daily/n.md")));
+        assert_eq!(
+            fs::read_to_string(v.path().join("Daily").join("n.md")).unwrap(),
+            "nested body"
+        );
+        assert_eq!(entries(&v.path().join("Daily")), vec!["n.md".to_string()]);
+    }
+
+    #[test]
+    fn create_never_overwrites_an_existing_empty_note() {
+        let v = TempVault::new();
+        v.write("empty.md", "");
+        assert_eq!(create_note(v.path(), "empty.md"), Err(exists("empty.md")));
+        assert!(v.path().join("empty.md").is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_over_existing_file_keeps_the_same_inode() {
+        use std::os::unix::fs::MetadataExt;
+        let v = TempVault::new();
+        v.write("a.md", "old");
+        let before = fs::metadata(v.path().join("a.md")).unwrap().ino();
+        assert_eq!(create_note(v.path(), "a.md"), Err(exists("a.md")));
+        let after = fs::metadata(v.path().join("a.md")).unwrap().ino();
+        assert_eq!(before, after, "existing note must not be replaced");
+        assert_eq!(fs::read_to_string(v.path().join("a.md")).unwrap(), "old");
+    }
+
+    #[test]
+    fn create_over_directory_is_already_exists_and_leaves_it_intact() {
+        let v = TempVault::new();
+        v.mkdir("x.md");
+        v.write("x.md/inner.md", "keep me");
+        assert_eq!(create_note(v.path(), "x.md"), Err(exists("x.md")));
+        assert!(v.path().join("x.md").is_dir(), "directory must be left intact");
+        assert_eq!(
+            fs::read_to_string(v.path().join("x.md").join("inner.md")).unwrap(),
+            "keep me"
+        );
+        assert_eq!(entries(v.path()), vec!["x.md".to_string()]);
+        assert!(!has_temp_file(v.path()));
+    }
+
+    #[test]
+    fn create_over_empty_nested_directory_is_already_exists() {
+        let v = TempVault::new();
+        v.mkdir("Daily/d.md");
+        assert_eq!(create_note(v.path(), "Daily/d.md"), Err(exists("Daily/d.md")));
+        assert!(v.path().join("Daily").join("d.md").is_dir());
+        assert!(entries(&v.path().join("Daily").join("d.md")).is_empty());
+        assert_eq!(entries(&v.path().join("Daily")), vec!["d.md".to_string()]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_over_dangling_in_vault_symlink_is_already_exists() {
+        // A symlink at the target (even a dangling one) counts as "something
+        // already exists" and must never be followed to create a file.
+        let v = TempVault::new();
+        std::os::unix::fs::symlink(v.path().join("missing-target.md"), v.path().join("d.md"))
+            .unwrap();
+        let result = create_note(v.path(), "d.md");
+        assert!(
+            matches!(result, Err(VaultError::AlreadyExists(_)) | Err(VaultError::OutsideVault(_))),
+            "expected AlreadyExists or OutsideVault, got {result:?}"
+        );
+        assert!(!v.path().join("missing-target.md").exists(), "symlink must not be followed");
+        assert!(fs::symlink_metadata(v.path().join("d.md")).unwrap().file_type().is_symlink());
+    }
+
+    #[test]
+    fn create_rejects_non_markdown_and_creates_nothing() {
+        let v = TempVault::new();
+        v.mkdir("Daily");
+        for rel in ["a.txt", "a.md.bak", ".md", "Daily/b.txt", "Daily", "a.markdown"] {
+            assert_eq!(create_note(v.path(), rel), Err(not_md(rel)), "rel = {rel:?}");
+        }
+        assert_eq!(entries(v.path()), vec!["Daily".to_string()]);
+        assert!(entries(&v.path().join("Daily")).is_empty());
+    }
+
+    #[test]
+    fn create_non_markdown_wins_over_existing_file() {
+        let v = TempVault::new();
+        v.write("a.txt", "plain");
+        assert_eq!(create_note(v.path(), "a.txt"), Err(not_md("a.txt")));
+        assert_eq!(fs::read_to_string(v.path().join("a.txt")).unwrap(), "plain");
+    }
+
+    #[test]
+    fn create_markdown_check_happens_before_touching_filesystem() {
+        let v = TempVault::new();
+        let missing_root = v.path().join("no-such-root");
+        assert_eq!(create_note(&missing_root, "a.txt"), Err(not_md("a.txt")));
+        assert!(!missing_root.exists());
+        // Also wins over the lexical OutsideVault check.
+        assert_eq!(create_note(v.path(), "../x.txt"), Err(not_md("../x.txt")));
+        assert!(entries(v.path()).is_empty());
+    }
+
+    #[test]
+    fn create_rejects_unsafe_paths_and_creates_nothing_anywhere() {
+        let outer = TempVault::new();
+        outer.mkdir("vault");
+        let root = outer.path().join("vault");
+        for rel in ["../x.md", "a/../../x.md", "/x.md", "a//x.md", "./x.md", "a\\x.md"] {
+            assert_eq!(create_note(&root, rel), Err(outside(rel)), "rel = {rel:?}");
+        }
+        assert_eq!(entries(outer.path()), vec!["vault".to_string()]);
+        assert!(entries(&root).is_empty());
+        assert!(!outer.path().join("x.md").exists());
+        assert!(!has_temp_file(outer.path()));
+    }
+
+    #[test]
+    fn create_rejects_absolute_path_to_outside_location() {
+        let v = TempVault::new();
+        let elsewhere = TempVault::new();
+        let abs = elsewhere.path().join("evil.md");
+        let abs = abs.to_str().unwrap();
+        assert_eq!(create_note(v.path(), abs), Err(outside(abs)));
+        assert!(entries(elsewhere.path()).is_empty());
+        assert!(entries(v.path()).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_through_symlink_escaping_vault_is_rejected_and_creates_nothing() {
+        let v = TempVault::new();
+        let elsewhere = TempVault::new();
+        elsewhere.write("secret.md", "original");
+        std::os::unix::fs::symlink(elsewhere.path(), v.path().join("link")).unwrap();
+
+        assert_eq!(create_note(v.path(), "link/new.md"), Err(outside("link/new.md")));
+
+        assert_eq!(entries(elsewhere.path()), vec!["secret.md".to_string()]);
+        assert!(!elsewhere.path().join("new.md").exists());
+        assert_eq!(
+            fs::read_to_string(elsewhere.path().join("secret.md")).unwrap(),
+            "original"
+        );
+        assert_eq!(entries(v.path()), vec!["link".to_string()]);
+        assert!(!has_temp_file(v.path()));
+        assert!(!has_temp_file(elsewhere.path()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_over_symlink_to_outside_file_does_not_touch_it() {
+        let v = TempVault::new();
+        let elsewhere = TempVault::new();
+        elsewhere.write("secret.md", "original");
+        std::os::unix::fs::symlink(elsewhere.path().join("secret.md"), v.path().join("s.md"))
+            .unwrap();
+        assert!(create_note(v.path(), "s.md").is_err());
+        assert_eq!(
+            fs::read_to_string(elsewhere.path().join("secret.md")).unwrap(),
+            "original"
+        );
+        assert_eq!(entries(elsewhere.path()), vec!["secret.md".to_string()]);
+    }
+
+    #[test]
+    fn create_missing_parent_is_not_found_and_creates_nothing() {
+        let v = TempVault::new();
+        assert_eq!(create_note(v.path(), "NoSuchDir/a.md"), Err(not_found("NoSuchDir/a.md")));
+        assert!(!v.path().join("NoSuchDir").exists(), "must not create directories");
+        assert!(entries(v.path()).is_empty(), "vault must stay empty");
+
+        assert_eq!(create_note(v.path(), "A/B/c.md"), Err(not_found("A/B/c.md")));
+        assert!(!v.path().join("A").exists());
+        assert!(entries(v.path()).is_empty());
+    }
+
+    #[test]
+    fn create_does_not_use_or_leave_a_temp_file() {
+        let v = TempVault::new();
+        v.mkdir("Daily");
+        assert_eq!(create_note(v.path(), "Daily/t.md"), Ok(()));
+        assert_eq!(create_note(v.path(), "Daily/t.md"), Err(exists("Daily/t.md")));
+        assert_eq!(create_note(v.path(), "Missing/t.md"), Err(not_found("Missing/t.md")));
+        assert_eq!(create_note(v.path(), "t.txt"), Err(not_md("t.txt")));
+        assert_eq!(create_note(v.path(), "../t.md"), Err(outside("../t.md")));
+        assert!(!v.path().join("Daily").join(".t.md.notez-tmp").exists());
+        assert!(!has_temp_file(v.path()));
+        assert_eq!(entries(&v.path().join("Daily")), vec!["t.md".to_string()]);
+    }
+
+    #[test]
+    fn create_then_write_then_read_round_trip() {
+        let v = TempVault::new();
+        assert_eq!(create_note(v.path(), "r.md"), Ok(()));
+        assert_eq!(write_note(v.path(), "r.md", "body"), Ok(()));
+        assert_eq!(read_note(v.path(), "r.md"), Ok("body".to_string()));
+        assert_eq!(create_note(v.path(), "r.md"), Err(exists("r.md")));
+        assert_eq!(read_note(v.path(), "r.md"), Ok("body".to_string()));
     }
 }

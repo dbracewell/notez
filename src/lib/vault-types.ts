@@ -6,7 +6,8 @@ export type VaultErrorKind =
   | "NotFound"
   | "OutsideVault"
   | "NotAMarkdownFile"
-  | "Io";
+  | "Io"
+  | "AlreadyExists";
 
 export type VaultError = { kind: VaultErrorKind; message: string };
 
@@ -23,6 +24,7 @@ const VAULT_ERROR_KINDS: ReadonlySet<string> = new Set<VaultErrorKind>([
   "OutsideVault",
   "NotAMarkdownFile",
   "Io",
+  "AlreadyExists",
 ]);
 
 export function isVaultError(value: unknown): value is VaultError {
