@@ -15,6 +15,7 @@ const ALL_KINDS: VaultErrorKind[] = [
   "OutsideVault",
   "NotAMarkdownFile",
   "Io",
+  "AlreadyExists",
 ];
 
 describe("isVaultError()", () => {
@@ -24,6 +25,20 @@ describe("isVaultError()", () => {
 
   it.each(ALL_KINDS)("accepts every VaultErrorKind (%s)", (kind) => {
     expect(isVaultError({ kind, message: `msg for ${kind}` })).toBe(true);
+  });
+
+  it("accepts the AlreadyExists error Rust serializes for create_note", () => {
+    expect(isVaultError({ kind: "AlreadyExists", message: "Already exists: a.md" })).toBe(true);
+    const fromRust: unknown = JSON.parse(
+      '{"kind":"AlreadyExists","message":"Already exists: a.md"}',
+    );
+    expect(isVaultError(fromRust)).toBe(true);
+    expect(errorMessage(fromRust)).toBe("Already exists: a.md");
+  });
+
+  it("rejects a mis-cased AlreadyExists kind", () => {
+    expect(isVaultError({ kind: "alreadyExists", message: "x" })).toBe(false);
+    expect(isVaultError({ kind: "ALREADY_EXISTS", message: "x" })).toBe(false);
   });
 
   it("accepts an empty message string", () => {
@@ -96,10 +111,18 @@ describe("errorMessage()", () => {
 });
 
 describe("shared type shapes", () => {
-  it("VaultErrorKind is exactly the six Rust variant names", () => {
+  it("VaultErrorKind is exactly the seven Rust variant names", () => {
     expectTypeOf<VaultErrorKind>().toEqualTypeOf<
-      "NoVaultOpen" | "NotADirectory" | "NotFound" | "OutsideVault" | "NotAMarkdownFile" | "Io"
+      | "NoVaultOpen"
+      | "NotADirectory"
+      | "NotFound"
+      | "OutsideVault"
+      | "NotAMarkdownFile"
+      | "Io"
+      | "AlreadyExists"
     >();
+    expect(ALL_KINDS).toHaveLength(7);
+    expect(new Set(ALL_KINDS).size).toBe(7);
   });
 
   it("VaultError is { kind, message }", () => {

@@ -59,6 +59,10 @@ pub fn write_note_impl(state: &VaultState, path: &str, content: &str) -> Result<
     notes::write_note(&state.root()?, path, content)
 }
 
+pub fn create_note_impl(state: &VaultState, path: &str) -> Result<(), VaultError> {
+    notes::create_note(&state.root()?, path)
+}
+
 #[tauri::command]
 pub fn open_vault(state: State<'_, VaultState>, path: String) -> Result<VaultInfo, VaultError> {
     open_vault_impl(&state, &path)
@@ -81,6 +85,11 @@ pub fn write_note(
     content: String,
 ) -> Result<(), VaultError> {
     write_note_impl(&state, &path, &content)
+}
+
+#[tauri::command]
+pub fn create_note(state: State<'_, VaultState>, path: String) -> Result<(), VaultError> {
+    create_note_impl(&state, &path)
 }
 
 #[cfg(test)]
@@ -266,6 +275,15 @@ mod tests {
         );
         // Must not fall back to the current directory or any other root.
         assert!(!Path::new("a.md").exists());
+    }
+
+    #[test]
+    fn create_note_before_open_is_no_vault_open_and_creates_nothing() {
+        let state = VaultState::default();
+        let rel = "notez-create-note-before-open-should-not-exist.md";
+        assert_eq!(create_note_impl(&state, rel).unwrap_err(), VaultError::NoVaultOpen);
+        // Must not fall back to the current directory or any other root.
+        assert!(!Path::new(rel).exists());
     }
 
     #[test]
@@ -456,5 +474,139 @@ mod tests {
         let other = TempVault::new();
         open_vault_impl(&state, path_str(other.path())).unwrap();
         assert_eq!(stored_root(&state), Some(canonical(other.path())));
+    }
+
+    // ---- create_note_impl ----------------------------------------------
+
+    #[test]
+    fn create_note_creates_an_empty_note_under_the_open_vault() {
+        let v = TempVault::new();
+        let state = VaultState::default();
+        open_vault_impl(&state, path_str(v.path())).unwrap();
+
+        assert_eq!(create_note_impl(&state, "new.md"), Ok(()));
+        let target = v.path().join("new.md");
+        assert!(target.is_file());
+        assert_eq!(std::fs::metadata(&target).unwrap().len(), 0);
+        assert_eq!(read_note_impl(&state, "new.md").unwrap(), "");
+        assert!(contains_note(&list_tree_impl(&state).unwrap(), "new.md"));
+    }
+
+    #[test]
+    fn create_note_creates_nested_note_when_folder_exists() {
+        let v = TempVault::new();
+        v.mkdir("Daily");
+        let state = VaultState::default();
+        open_vault_impl(&state, path_str(v.path())).unwrap();
+
+        assert_eq!(create_note_impl(&state, "Daily/n.md"), Ok(()));
+        assert!(v.path().join("Daily").join("n.md").is_file());
+    }
+
+    #[test]
+    fn create_note_never_overwrites_via_the_command() {
+        let v = TempVault::new();
+        v.write("a.md", "precious");
+        let state = VaultState::default();
+        open_vault_impl(&state, path_str(v.path())).unwrap();
+
+        assert_eq!(
+            create_note_impl(&state, "a.md").unwrap_err(),
+            VaultError::AlreadyExists("a.md".into())
+        );
+        assert_eq!(std::fs::read_to_string(v.path().join("a.md")).unwrap(), "precious");
+    }
+
+    #[test]
+    fn create_note_returns_vault_results_and_errors_unchanged() {
+        let v = TempVault::new();
+        v.write("taken.md", "x");
+        v.mkdir("dir.md");
+        let state = VaultState::default();
+        open_vault_impl(&state, path_str(v.path())).unwrap();
+
+        // Mirror the vault's contents into a second root and compare outcomes
+        // with calling notes::create_note directly.
+        let other = TempVault::new();
+        other.write("taken.md", "x");
+        other.mkdir("dir.md");
+        let other_root = canonical(other.path());
+
+        for rel in [
+            "fresh.md",
+            "taken.md",
+            "dir.md",
+            "a.txt",
+            "../escape.md",
+            "/abs.md",
+            "Missing/n.md",
+        ] {
+            assert_eq!(
+                create_note_impl(&state, rel),
+                notes::create_note(&other_root, rel),
+                "rel = {rel}"
+            );
+        }
+
+        assert_eq!(
+            create_note_impl(&state, "a.txt").unwrap_err(),
+            VaultError::NotAMarkdownFile("a.txt".into())
+        );
+        assert_eq!(
+            create_note_impl(&state, "../escape.md").unwrap_err(),
+            VaultError::OutsideVault("../escape.md".into())
+        );
+        assert_eq!(
+            create_note_impl(&state, "Missing/n.md").unwrap_err(),
+            VaultError::NotFound("Missing/n.md".into())
+        );
+        assert_eq!(
+            create_note_impl(&state, "dir.md").unwrap_err(),
+            VaultError::AlreadyExists("dir.md".into())
+        );
+        assert!(!v.path().join("a.txt").exists());
+        assert!(!v.path().join("Missing").exists());
+    }
+
+    #[test]
+    fn create_note_rejects_absolute_paths_outside_the_vault() {
+        let v = TempVault::new();
+        let outside = TempVault::new();
+        let state = VaultState::default();
+        open_vault_impl(&state, path_str(v.path())).unwrap();
+
+        let abs = outside.path().join("pwned.md");
+        let abs = path_str(&abs);
+        assert_eq!(
+            create_note_impl(&state, abs).unwrap_err(),
+            VaultError::OutsideVault(abs.to_string())
+        );
+        assert!(!outside.path().join("pwned.md").exists());
+    }
+
+    #[test]
+    fn create_note_targets_the_currently_open_vault() {
+        let first = TempVault::new();
+        let second = TempVault::new();
+        let state = VaultState::default();
+        open_vault_impl(&state, path_str(first.path())).unwrap();
+        open_vault_impl(&state, path_str(second.path())).unwrap();
+
+        assert_eq!(create_note_impl(&state, "n.md"), Ok(()));
+        assert!(second.path().join("n.md").is_file());
+        assert!(!first.path().join("n.md").exists());
+    }
+
+    #[test]
+    fn already_exists_serializes_for_the_webview() {
+        let v = TempVault::new();
+        v.write("a.md", "x");
+        let state = VaultState::default();
+        open_vault_impl(&state, path_str(v.path())).unwrap();
+        let err = create_note_impl(&state, "a.md").unwrap_err();
+        assert_eq!(
+            serde_json::to_value(err).unwrap(),
+            serde_json::json!({ "kind": "AlreadyExists", "message": "Already exists: a.md" })
+        );
     }
 }

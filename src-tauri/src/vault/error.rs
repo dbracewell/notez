@@ -12,6 +12,7 @@ pub enum VaultError {
     OutsideVault(String),
     NotAMarkdownFile(String),
     Io(String),
+    AlreadyExists(String),
 }
 
 impl VaultError {
@@ -24,6 +25,7 @@ impl VaultError {
             VaultError::OutsideVault(_) => "OutsideVault",
             VaultError::NotAMarkdownFile(_) => "NotAMarkdownFile",
             VaultError::Io(_) => "Io",
+            VaultError::AlreadyExists(_) => "AlreadyExists",
         }
     }
 }
@@ -37,6 +39,7 @@ impl fmt::Display for VaultError {
             VaultError::OutsideVault(p) => write!(f, "Path is outside the vault: {p}"),
             VaultError::NotAMarkdownFile(p) => write!(f, "Not a Markdown file: {p}"),
             VaultError::Io(m) => write!(f, "I/O error: {m}"),
+            VaultError::AlreadyExists(p) => write!(f, "Already exists: {p}"),
         }
     }
 }
@@ -77,7 +80,42 @@ mod tests {
                 "Not a Markdown file: a.txt",
             ),
             (VaultError::Io("disk full".into()), "Io", "I/O error: disk full"),
+            (
+                VaultError::AlreadyExists("a.md".into()),
+                "AlreadyExists",
+                "Already exists: a.md",
+            ),
         ]
+    }
+
+    #[test]
+    fn all_variants_covers_seven_distinct_kinds() {
+        let mut kinds: Vec<&str> = all_variants().iter().map(|(e, _, _)| e.kind()).collect();
+        kinds.sort();
+        kinds.dedup();
+        assert_eq!(kinds.len(), 7);
+    }
+
+    #[test]
+    fn kind_matches_table() {
+        for (err, kind, _) in all_variants() {
+            assert_eq!(err.kind(), kind, "{err:?}");
+        }
+    }
+
+    #[test]
+    fn already_exists_kind_display_and_serialization() {
+        let err = VaultError::AlreadyExists("a.md".into());
+        assert_eq!(err.kind(), "AlreadyExists");
+        assert_eq!(err.to_string(), "Already exists: a.md");
+        assert_eq!(
+            serde_json::to_string(&err).unwrap(),
+            r#"{"kind":"AlreadyExists","message":"Already exists: a.md"}"#
+        );
+        let nested = VaultError::AlreadyExists("Daily/n.md".into());
+        assert_eq!(nested.to_string(), "Already exists: Daily/n.md");
+        assert_ne!(err, VaultError::NotFound("a.md".into()));
+        assert_ne!(err, VaultError::AlreadyExists("b.md".into()));
     }
 
     #[test]

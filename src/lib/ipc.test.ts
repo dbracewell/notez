@@ -2,6 +2,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   type AppInfo,
+  createNote,
   getAppInfo,
   listTree,
   openVault,
@@ -214,12 +215,80 @@ describe("writeNote()", () => {
   });
 });
 
+describe("createNote()", () => {
+  const ALREADY_EXISTS: VaultError = { kind: "AlreadyExists", message: "Already exists: a.md" };
+
+  it('invokes "create_note" with exactly { path } and resolves when the command returns null', async () => {
+    const calls: Call[] = [];
+    mockIPC((cmd, payload) => {
+      calls.push({ cmd, payload });
+      if (cmd === "create_note") return null;
+      throw new Error(`unexpected command: ${cmd}`);
+    });
+
+    const pending: Promise<void> = createNote("Daily/n.md");
+    await expect(pending).resolves.toBeUndefined();
+
+    expect(calls).toEqual([{ cmd: "create_note", payload: { path: "Daily/n.md" } }]);
+  });
+
+  it("forwards the exact path it was given (no normalisation)", async () => {
+    const seen: unknown[] = [];
+    mockIPC((cmd, payload) => {
+      if (cmd === "create_note") {
+        seen.push(payload);
+        return null;
+      }
+      throw new Error(`unexpected command: ${cmd}`);
+    });
+
+    await createNote("Some Folder/Ünïcode note.md");
+
+    expect(seen).toEqual([{ path: "Some Folder/Ünïcode note.md" }]);
+  });
+
+  it("does not call write_note or any other command", async () => {
+    const cmds: string[] = [];
+    mockIPC((cmd) => {
+      cmds.push(cmd);
+      if (cmd === "create_note") return null;
+      throw new Error(`unexpected command: ${cmd}`);
+    });
+
+    await createNote("a.md");
+
+    expect(cmds).toEqual(["create_note"]);
+  });
+
+  it("rejects with the same AlreadyExists object, which isVaultError accepts", async () => {
+    mockIPC((cmd) => {
+      if (cmd === "create_note") throw ALREADY_EXISTS;
+      throw new Error(`unexpected command: ${cmd}`);
+    });
+
+    let caught: unknown;
+    try {
+      await createNote("a.md");
+    } catch (e) {
+      caught = e;
+    }
+
+    expect(caught).toEqual(ALREADY_EXISTS);
+    expect(isVaultError(caught)).toBe(true);
+    if (isVaultError(caught)) {
+      expect(caught.kind).toBe("AlreadyExists");
+      expect(caught.message).toBe("Already exists: a.md");
+    }
+  });
+});
+
 describe("vault wrappers pass VaultError rejections through", () => {
   const cases: Array<[string, () => Promise<unknown>]> = [
     ["openVault", () => openVault("/nope")],
     ["listTree", () => listTree()],
     ["readNote", () => readNote("a.md")],
     ["writeNote", () => writeNote("a.md", "x")],
+    ["createNote", () => createNote("a.md")],
   ];
 
   it.each(cases)("%s rejects with the same VaultError object", async (_name, call) => {

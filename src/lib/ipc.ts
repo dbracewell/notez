@@ -35,3 +35,8 @@ export function readNote(path: string): Promise<string> {
 export function writeNote(path: string, content: string): Promise<void> {
   return invoke<void>("write_note", { path, content });
 }
+
+/** Creates a new, empty note by vault-relative path; never overwrites. */
+export async function createNote(path: string): Promise<void> {
+  await invoke<null>("create_note", { path });
+}
