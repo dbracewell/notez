@@ -1,0 +1,17 @@
+.new-note-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.25rem 0.5rem;
+}
+
+.new-note-input {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+}
+
+.new-note-error {
+  color: #c0392b;
+  font-size: 0.85em;
+}
