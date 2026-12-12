@@ -2,9 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { FileTree } from "./components/FileTree";
 import { MarkdownPreview } from "./components/MarkdownPreview";
+import { NewNoteForm } from "./components/NewNoteForm";
 import { NoteEditor } from "./components/NoteEditor";
 import {
   type AppInfo,
+  createNote,
   getAppInfo,
   listTree,
   openVault,
@@ -25,6 +27,8 @@ function App() {
   const [vault, setVault] = useState<VaultInfo | null>(null);
   const [tree, setTree] = useState<TreeNode[]>([]);
   const [vaultError, setVaultError] = useState<string | null>(null);
+  // Kept apart from vaultError so a failed create never hides the tree.
+  const [createError, setCreateError] = useState<string | null>(null);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [note, setNote] = useState<OpenNote | null>(null);
   const [noteError, setNoteError] = useState<string | null>(null);
@@ -37,6 +41,10 @@ function App() {
   const vaultSeq = useRef(0);
   // True while a vault switch is in flight; tree clicks are ignored meanwhile.
   const switchingVault = useRef(false);
+  // Bumped on every create so only the latest create reports errors or opens its note.
+  const createSeq = useRef(0);
+  // Bumped before every list_tree so an older snapshot never overwrites a newer one.
+  const treeSeq = useRef(0);
   // In-flight write_note promises per vault-relative path.
   const pendingSaves = useRef(new Map<string, Set<Promise<void>>>());
 
@@ -80,13 +88,18 @@ function App() {
     try {
       // Unmount the editor now so its pending edits flush into the old vault, and
       // wait for every in-flight write before the backend switches vault roots.
-      flushSync(() => closeNote());
+      // A create error belongs to the vault being closed, so drop it now.
+      flushSync(() => {
+        closeNote();
+        setCreateError(null);
+      });
       await Promise.allSettled(
         [...pendingSaves.current.values()].flatMap((saves) => [...saves]),
       );
       if (vSeq !== vaultSeq.current) return;
       try {
         const opened = await openVault(picked);
+        ++treeSeq.current;
         const nodes = await listTree();
         if (vSeq !== vaultSeq.current) return;
         setVault(opened);
@@ -103,10 +116,12 @@ function App() {
     }
   };
 
-  const handleSelect = async (path: string) => {
+  // `force` skips the already-open shortcut for callers that just closed the note
+  // (their render closure still sees the old `note`).
+  const handleSelect = async (path: string, force = false) => {
     // Ignore tree clicks while the backend is switching vault roots.
     if (switchingVault.current) return;
-    if (note?.path === path && !noteError) {
+    if (!force && note?.path === path && !noteError) {
       // Already open: keep the editor's unsaved text, just cancel other loads.
       ++loadSeq.current;
       setSelectedPath(path);
@@ -132,6 +147,36 @@ function App() {
       setDraft("");
       setNoteError(`Could not open note: ${errorMessage(err)}`);
     }
+  };
+
+  const handleCreate = async (fileName: string) => {
+    if (switchingVault.current) return;
+    const vSeq = vaultSeq.current;
+    const cSeq = ++createSeq.current;
+    const isCurrent = () => vSeq === vaultSeq.current && cSeq === createSeq.current;
+    const dir = selectedPath?.includes("/")
+      ? selectedPath.slice(0, selectedPath.lastIndexOf("/"))
+      : "";
+    const path = dir ? `${dir}/${fileName}` : fileName;
+    try {
+      await createNote(path);
+      if (vSeq !== vaultSeq.current) return;
+      // Refresh the tree even if a newer create started: the note now exists on disk.
+      const tSeq = ++treeSeq.current;
+      const nodes = await listTree();
+      if (vSeq !== vaultSeq.current) return;
+      if (tSeq === treeSeq.current) setTree(nodes);
+      if (cSeq !== createSeq.current) return;
+      setCreateError(null);
+    } catch (err) {
+      if (!isCurrent()) return;
+      setCreateError(`Could not create note: ${errorMessage(err)}`);
+      return;
+    }
+    if (!isCurrent()) return;
+    // Unmount the open editor first so its unsaved edits flush before the new note is read.
+    flushSync(() => closeNote());
+    await handleSelect(path, true);
   };
 
   const handleSave = (path: string, content: string) => {
@@ -166,7 +211,13 @@ function App() {
           <button type="button" className="open-vault" onClick={handleOpenVault}>
             Open vault
           </button>
+          {vault && <NewNoteForm onCreate={handleCreate} />}
         </div>
+        {createError && (
+          <p className="error" role="alert">
+            {createError}
+          </p>
+        )}
         {vaultError ? (
           <p className="error" role="alert">
             {vaultError}

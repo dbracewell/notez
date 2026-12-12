@@ -409,3 +409,351 @@ describe("<App /> vault workflow", () => {
     expect(screen.getByRole("treeitem", { name: "a" })).toHaveAttribute("aria-selected", "false");
   });
 });
+
+// ---- Story 014: New note in the sidebar -----------------------------------
+
+type Node =
+  | { kind: "note"; name: string; path: string }
+  | { kind: "folder"; name: string; path: string; children: Node[] };
+
+const NOTE_A: Node = { kind: "note", name: "a", path: "a.md" };
+const NOTE_IDEAS: Node = { kind: "note", name: "Ideas", path: "Ideas.md" };
+
+/** list_tree handler returning `first` on the first call and `rest` afterwards. */
+function treeSequence(first: Node[], rest: Node[]): Handler {
+  let n = 0;
+  return () => (++n === 1 ? first : rest);
+}
+
+/** Opens the New note form in the sidebar, types `name` and presses Enter (submits). */
+function createViaForm(name: string) {
+  const sidebar = screen.getByTestId("sidebar");
+  fireEvent.click(within(sidebar).getByRole("button", { name: "New note" }));
+  const input = within(sidebar).getByRole("textbox", { name: "Note name" }) as HTMLInputElement;
+  fireEvent.change(input, { target: { value: name } });
+  const form = input.closest("form");
+  expect(form).not.toBeNull();
+  fireEvent.submit(form as HTMLFormElement);
+}
+
+function commandsSince(calls: Call[], start: number): string[] {
+  return commands(calls.slice(start));
+}
+
+describe("<App /> new note", () => {
+  it("has no New note button while no vault is open", async () => {
+    mockVault({ create_note: () => null });
+    await renderReady();
+
+    expect(screen.queryByRole("button", { name: "New note" })).not.toBeInTheDocument();
+  });
+
+  it("shows a New note button in the sidebar header once a vault is open", async () => {
+    mockVault({ create_note: () => null });
+    await renderReady();
+    await openVaultViaButton();
+
+    const sidebar = screen.getByTestId("sidebar");
+    const button = within(sidebar).getByRole("button", { name: "New note" });
+    expect(button.closest(".sidebar-header")).not.toBeNull();
+  });
+
+  it("creates a note at the root, refreshes the tree and opens it", async () => {
+    const calls = mockVault({
+      create_note: () => null,
+      list_tree: treeSequence([NOTE_A], [NOTE_A, NOTE_IDEAS]),
+      read_note: (payload) => ((payload as { path: string }).path === "Ideas.md" ? "" : "# A"),
+    });
+    await renderReady();
+    await openVaultViaButton();
+    const start = calls.length;
+
+    createViaForm("Ideas");
+
+    await waitFor(() =>
+      expect(screen.getByRole("treeitem", { name: "Ideas" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      ),
+    );
+    await waitFor(() => expect(getTextarea().value).toBe(""));
+
+    expect(commandsSince(calls, start)).toEqual(["create_note", "list_tree", "read_note"]);
+    expect(callsTo(calls, "create_note").map((c) => c.payload)).toEqual([{ path: "Ideas.md" }]);
+    expect(callsTo(calls, "read_note").map((c) => c.payload)).toEqual([{ path: "Ideas.md" }]);
+    expect(screen.getByTestId("note-title")).toHaveTextContent(/^Ideas$/);
+    expect(screen.getByRole("treeitem", { name: "a" })).toHaveAttribute("aria-selected", "false");
+  });
+
+  it("shows the content read_note returned for the new note in the editor", async () => {
+    mockVault({
+      create_note: () => null,
+      list_tree: treeSequence([NOTE_A], [NOTE_A, NOTE_IDEAS]),
+      read_note: (payload) =>
+        (payload as { path: string }).path === "Ideas.md" ? "fresh content" : "# A",
+    });
+    await renderReady();
+    await openVaultViaButton();
+
+    createViaForm("Ideas");
+
+    await waitFor(() => expect(getTextarea().value).toBe("fresh content"));
+    expect(screen.getByRole("treeitem", { name: "Ideas" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+  });
+
+  it("creates the note in the selected note's folder", async () => {
+    const daily: Node = {
+      kind: "folder",
+      name: "Daily",
+      path: "Daily",
+      children: [{ kind: "note", name: "x", path: "Daily/x.md" }],
+    };
+    const calls = mockVault({ create_note: () => null, list_tree: () => [daily] });
+    await renderReady();
+    await openVaultViaButton();
+
+    fireEvent.click(screen.getByRole("treeitem", { name: "Daily" }));
+    await openNote("x", "# A");
+
+    createViaForm("today");
+
+    await waitFor(() =>
+      expect(callsTo(calls, "create_note").map((c) => c.payload)).toEqual([
+        { path: "Daily/today.md" },
+      ]),
+    );
+  });
+
+  it("uses no folder prefix when the selected note is at the root", async () => {
+    const calls = mockVault({ create_note: () => null });
+    await renderReady();
+    await openVaultViaButton();
+    await openNote("a", "# A");
+
+    createViaForm("b");
+
+    await waitFor(() =>
+      expect(callsTo(calls, "create_note").map((c) => c.payload)).toEqual([{ path: "b.md" }]),
+    );
+  });
+
+  it("shows an AlreadyExists error in the sidebar, keeps the tree and the open note", async () => {
+    const calls = mockVault({
+      create_note: () => {
+        throw { kind: "AlreadyExists", message: "Already exists: a.md" };
+      },
+    });
+    await renderReady();
+    await openVaultViaButton();
+    await openNote("a", "# A");
+    const listTreeBefore = callsTo(calls, "list_tree").length;
+    const readNoteBefore = callsTo(calls, "read_note").length;
+
+    createViaForm("a");
+
+    const sidebar = screen.getByTestId("sidebar");
+    await waitFor(() =>
+      expect(within(sidebar).getByRole("alert")).toHaveTextContent(
+        "Could not create note: Already exists: a.md",
+      ),
+    );
+    await settle();
+
+    expect(callsTo(calls, "create_note").map((c) => c.payload)).toEqual([{ path: "a.md" }]);
+    expect(callsTo(calls, "list_tree")).toHaveLength(listTreeBefore);
+    expect(callsTo(calls, "read_note")).toHaveLength(readNoteBefore);
+    expect(screen.getByRole("tree", { name: "Vault files" })).toBeInTheDocument();
+    expect(screen.getByRole("treeitem", { name: "a" })).toHaveAttribute("aria-selected", "true");
+    expect(getTextarea().value).toBe("# A");
+    expect(screen.getByTestId("note-title")).toHaveTextContent(/^a$/);
+  });
+
+  it("renders the create error as a <p class=\"error\" role=\"alert\">", async () => {
+    mockVault({
+      create_note: () => {
+        throw { kind: "AlreadyExists", message: "Already exists: a.md" };
+      },
+    });
+    await renderReady();
+    await openVaultViaButton();
+
+    createViaForm("a");
+
+    const alert = await within(screen.getByTestId("sidebar")).findByText(
+      "Could not create note: Already exists: a.md",
+    );
+    expect(alert.tagName).toBe("P");
+    expect(alert).toHaveClass("error");
+    expect(alert).toHaveAttribute("role", "alert");
+    expect(screen.getByRole("tree", { name: "Vault files" })).toBeInTheDocument();
+  });
+
+  it("clears the create error after the next successful create", async () => {
+    let attempt = 0;
+    mockVault({
+      create_note: () => {
+        if (++attempt === 1) throw { kind: "AlreadyExists", message: "Already exists: a.md" };
+        return null;
+      },
+      list_tree: treeSequence([NOTE_A], [NOTE_A, NOTE_IDEAS]),
+    });
+    await renderReady();
+    await openVaultViaButton();
+
+    createViaForm("a");
+    await within(screen.getByTestId("sidebar")).findByText(
+      "Could not create note: Already exists: a.md",
+    );
+
+    createViaForm("Ideas");
+
+    await waitFor(() =>
+      expect(screen.getByRole("treeitem", { name: "Ideas" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      ),
+    );
+    expect(screen.getByTestId("sidebar")).not.toHaveTextContent("Could not create note");
+  });
+
+  it("clears the create error when a different vault is opened", async () => {
+    let pick = 0;
+    mockVault({
+      "plugin:dialog|open": () => (++pick === 1 ? "/v" : "/w"),
+      open_vault: (payload) =>
+        (payload as { path: string }).path === "/v"
+          ? { name: "v", path: "/v" }
+          : { name: "w", path: "/w" },
+      list_tree: () => (pick === 1 ? [NOTE_A] : [{ kind: "note", name: "z", path: "z.md" }]),
+      create_note: () => {
+        throw { kind: "AlreadyExists", message: "Already exists: a.md" };
+      },
+    });
+    await renderReady();
+    await openVaultViaButton();
+
+    createViaForm("a");
+    await within(screen.getByTestId("sidebar")).findByText(
+      "Could not create note: Already exists: a.md",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Open vault" }));
+    await screen.findByRole("treeitem", { name: "z" });
+
+    expect(screen.getByTestId("sidebar")).not.toHaveTextContent("Could not create note");
+    expect(screen.getByRole("button", { name: "New note" })).toBeInTheDocument();
+  });
+
+  it("flushes unsaved edits to the open note before reading the new note", async () => {
+    const calls = mockVault({
+      create_note: () => null,
+      list_tree: treeSequence([NOTE_A], [NOTE_A, NOTE_IDEAS]),
+      read_note: (payload) => ((payload as { path: string }).path === "Ideas.md" ? "" : "# A"),
+    });
+    await renderReady();
+    await openVaultViaButton();
+    await openNote("a", "# A");
+
+    fireEvent.change(getTextarea(), { target: { value: "# A edited" } });
+    createViaForm("Ideas");
+
+    await waitFor(() =>
+      expect(screen.getByRole("treeitem", { name: "Ideas" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      ),
+    );
+    await waitFor(() => expect(screen.getByTestId("note-title")).toHaveTextContent(/^Ideas$/));
+
+    const flushIndex = calls.findIndex(
+      (c) =>
+        c.cmd === "write_note" &&
+        JSON.stringify(c.payload) === JSON.stringify({ path: "a.md", content: "# A edited" }),
+    );
+    const readNewIndex = calls.findIndex(
+      (c) => c.cmd === "read_note" && (c.payload as { path: string }).path === "Ideas.md",
+    );
+    expect(flushIndex).toBeGreaterThanOrEqual(0);
+    expect(readNewIndex).toBeGreaterThanOrEqual(0);
+    expect(flushIndex).toBeLessThan(readNewIndex);
+    // a's edits must never be written into the new note.
+    expect(
+      callsTo(calls, "write_note").filter((c) => (c.payload as { path: string }).path !== "a.md"),
+    ).toEqual([]);
+  });
+
+  it("ignores a create while a vault switch is in flight", async () => {
+    let pick = 0;
+    let resolveOpen: ((value: unknown) => void) | null = null;
+    const calls = mockVault({
+      "plugin:dialog|open": () => (++pick === 1 ? "/v" : "/w"),
+      open_vault: (payload) =>
+        (payload as { path: string }).path === "/v"
+          ? { name: "v", path: "/v" }
+          : new Promise((resolve) => {
+              resolveOpen = resolve;
+            }),
+      list_tree: () => (pick === 1 ? [NOTE_A] : [{ kind: "note", name: "z", path: "z.md" }]),
+      create_note: () => null,
+    });
+    await renderReady();
+    await openVaultViaButton();
+
+    fireEvent.click(screen.getByRole("button", { name: "Open vault" }));
+    await waitFor(() => expect(resolveOpen).not.toBeNull());
+
+    createViaForm("Ideas");
+    await settle();
+    expect(callsTo(calls, "create_note")).toEqual([]);
+
+    await act(async () => {
+      resolveOpen?.({ name: "w", path: "/w" });
+      await Promise.resolve();
+    });
+    await screen.findByRole("treeitem", { name: "z" });
+    await settle();
+
+    expect(callsTo(calls, "create_note")).toEqual([]);
+    expect(callsTo(calls, "read_note")).toEqual([]);
+  });
+
+  it("drops the create result if a different vault was opened meanwhile", async () => {
+    let pick = 0;
+    let resolveCreate: ((value: unknown) => void) | null = null;
+    const calls = mockVault({
+      "plugin:dialog|open": () => (++pick === 1 ? "/v" : "/w"),
+      open_vault: (payload) =>
+        (payload as { path: string }).path === "/v"
+          ? { name: "v", path: "/v" }
+          : { name: "w", path: "/w" },
+      list_tree: () => (pick === 1 ? [NOTE_A] : [{ kind: "note", name: "z", path: "z.md" }]),
+      create_note: () =>
+        new Promise((resolve) => {
+          resolveCreate = resolve;
+        }),
+    });
+    await renderReady();
+    await openVaultViaButton();
+
+    createViaForm("Ideas");
+    await waitFor(() => expect(resolveCreate).not.toBeNull());
+
+    fireEvent.click(screen.getByRole("button", { name: "Open vault" }));
+    await screen.findByRole("treeitem", { name: "z" });
+
+    await act(async () => {
+      resolveCreate?.(null);
+      await Promise.resolve();
+    });
+    await settle();
+
+    // The stale create must not open a note or replace the new vault's tree.
+    expect(callsTo(calls, "read_note")).toEqual([]);
+    expect(screen.getByRole("treeitem", { name: "z" })).toBeInTheDocument();
+    expect(screen.queryByRole("treeitem", { name: "Ideas" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Note editor" })).not.toBeInTheDocument();
+  });
+});
